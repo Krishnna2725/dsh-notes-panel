@@ -1,0 +1,4 @@
+# dsh-notes-panel bundle patch: mount the host half once when this bundle is enabled.
+- insert:
+    - id: dsh-notes-panel
+      name: 'dsh-notes-panel'

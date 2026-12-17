@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Sidebar notes",
+    "description": "A Markdown notebook in the right sidebar of every conversation: rich-text editing with headings, lists, tables, code, Mermaid and images, an inline image annotator, tags, search and a trash flow. Notes live in notes/ under the default workspace, so every workspace shares one notebook. AI never reads them on its own: it only opens a note when you ask or @-mention it, and its notes_* tools can then read, create, edit, tag, restore or delete notes. Everything stays local; there is no cloud sync."
+  }
+}
