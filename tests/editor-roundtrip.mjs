@@ -50,7 +50,17 @@ defineGlobal('requestAnimationFrame', dom.window.requestAnimationFrame?.bind(dom
 defineGlobal('cancelAnimationFrame', dom.window.cancelAnimationFrame?.bind(dom.window) || clearTimeout)
 
 const extModule = await import(pathToFileURL(copyPath).href + '?v=' + Date.now())
-const { createEditorExtensions, logicalImageSrc, fenceForCode, canonicalLanguage, CODE_LANGUAGES } = extModule
+const {
+  createEditorExtensions,
+  logicalImageSrc,
+  fenceForCode,
+  canonicalLanguage,
+  CODE_LANGUAGES,
+  isLargeMermaid,
+  mermaidCacheKeyFor,
+  lookupMermaidSvg,
+  storeMermaidSvg,
+} = extModule
 const { Editor } = await import('@tiptap/core')
 
 // --- editor helpers ------------------------------------------------------------------------
@@ -372,6 +382,33 @@ const helperChecks = [
     for (const lang of ['javascript', 'typescript', 'python', 'java', 'json', 'bash', 'css', 'xml', 'markdown', 'sql']) {
       assert.ok(values.has(lang), `missing ${lang}`)
     }
+  }],
+  ['isLargeMermaid flags big flowcharts and leaves small ones on HTML labels', () => {
+    assert.equal(isLargeMermaid('graph LR\n  A --> B\n  B --> C'), false)
+    assert.equal(isLargeMermaid('x'.repeat(601)), true)
+    const flow = 'flowchart LR\n' + Array.from({ length: 11 }, (_, i) => `  N${i} --> N${i + 1}`).join('\n')
+    assert.equal(isLargeMermaid(flow), true)
+  }],
+  ['mermaid cache keys are deterministic and distinguish theme/variant', () => {
+    const code = 'graph LR\n  A --> B'
+    assert.equal(mermaidCacheKeyFor(code, false), mermaidCacheKeyFor(code, false))
+    assert.notEqual(mermaidCacheKeyFor(code, false), mermaidCacheKeyFor(code, true))
+    assert.notEqual(mermaidCacheKeyFor(code, false), mermaidCacheKeyFor(code + ' ', false))
+    assert.match(mermaidCacheKeyFor(code, false), /^light:html:/)
+    assert.match(mermaidCacheKeyFor('x'.repeat(601), false), /^light:svg:/)
+  }],
+  ['mermaid SVG cache round-trips by source and theme', () => {
+    defineGlobal('localStorage', dom.window.localStorage)
+    dom.window.localStorage.clear()
+    const code = 'graph LR\n  CachedA --> CachedB'
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><g></g></svg>'
+    assert.equal(lookupMermaidSvg(code, false), null)
+    storeMermaidSvg(code, false, svg)
+    assert.equal(lookupMermaidSvg(code, false), svg)
+    assert.equal(lookupMermaidSvg(code, true), null)
+    assert.equal(lookupMermaidSvg(code + ' ', false), null)
+    storeMermaidSvg(code, false, 'not-an-svg')
+    assert.equal(lookupMermaidSvg(code, false), svg)
   }],
 ]
 

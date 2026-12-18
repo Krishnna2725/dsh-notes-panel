@@ -653,6 +653,162 @@ function createImageView(node, editor, getPos, options) {
 
 let mermaidLoadPromise = null
 let mermaidRenderSeq = 0
+let mermaidConfigKey = ''
+let mermaidRenderChain = Promise.resolve()
+
+// Mermaid is by far the most expensive thing a note can contain. A large
+// flowchart blocks the main thread while dagre lays it out, so opening a note
+// should not synchronously render every diagram:
+//   1. rendered SVGs are cached by (source, theme, label mode) in memory and
+//      in a bounded localStorage index, so reopening / refreshing a note is
+//      instant and doesn't even load Mermaid on a hit;
+//   2. the NodeView defers work until the diagram approaches the viewport and
+//      yields a frame before starting so the note paints first;
+//   3. renders are serialized so several diagrams don't fight for the thread;
+//   4. large charts switch from HTML labels to lighter SVG labels.
+const MERMAID_CACHE_VERSION = 3
+const MERMAID_CACHE_PREFIX = 'dn:mermaid:v' + MERMAID_CACHE_VERSION + ':'
+const MERMAID_CACHE_INDEX = 'dn:mermaid:index:v' + MERMAID_CACHE_VERSION
+const MERMAID_CACHE_MAX_ENTRIES = 24
+const MERMAID_CACHE_MAX_CHARS = 1800000
+const MERMAID_CACHE_MAX_ENTRY_CHARS = 500000
+const mermaidMemoryCache = new Map()
+
+function hashMermaidCode(text) {
+  let h1 = 0x811c9dc5
+  let h2 = 0x9e3779b9
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text.charCodeAt(i)
+    h1 = Math.imul(h1 ^ c, 0x01000193)
+    h2 = Math.imul(h2 ^ c, 0x85ebca6b)
+  }
+  return (h1 >>> 0).toString(36) + '-' + (h2 >>> 0).toString(36) + '-' + text.length.toString(36)
+}
+
+// Large flowcharts get SVG labels (no foreignObject measuring) which is much
+// cheaper for dagre/mermaid to lay out. Small diagrams keep richer HTML labels.
+export function isLargeMermaid(code) {
+  const text = String(code || '')
+  if (text.length > 600) return true
+  const edges = (text.match(/(?:-->|---|-\.->|==>|-\.-)/g) || []).length
+  return edges > 10
+}
+
+export function mermaidCacheKeyFor(code, dark) {
+  return (
+    (dark ? 'dark' : 'light') +
+    ':' +
+    (isLargeMermaid(code) ? 'svg' : 'html') +
+    ':' +
+    hashMermaidCode(String(code || ''))
+  )
+}
+
+function cacheStorageKey(key) {
+  return MERMAID_CACHE_PREFIX + key
+}
+
+function readMermaidCacheIndex() {
+  try {
+    if (typeof localStorage === 'undefined') return []
+    const raw = localStorage.getItem(MERMAID_CACHE_INDEX)
+    const list = raw ? JSON.parse(raw) : []
+    return Array.isArray(list) ? list.filter((item) => item && typeof item.key === 'string' && typeof item.at === 'number') : []
+  } catch {
+    return []
+  }
+}
+
+function touchMermaidCacheIndex(key, chars) {
+  try {
+    if (typeof localStorage === 'undefined') return
+    const index = readMermaidCacheIndex().filter((item) => item.key !== key)
+    index.push({ key, chars, at: Date.now() })
+    index.sort((a, b) => a.at - b.at)
+    let total = index.reduce((sum, item) => sum + (item.chars || 0), 0)
+    while (index.length > MERMAID_CACHE_MAX_ENTRIES || total > MERMAID_CACHE_MAX_CHARS) {
+      const oldest = index.shift()
+      if (!oldest) break
+      total -= oldest.chars || 0
+      try {
+        localStorage.removeItem(cacheStorageKey(oldest.key))
+      } catch {
+        // ignore
+      }
+    }
+    localStorage.setItem(MERMAID_CACHE_INDEX, JSON.stringify(index))
+  } catch {
+    // Storage can be disabled or full; the in-memory cache still works.
+  }
+}
+
+// Synchronous on purpose: a cache hit must paint before the first await.
+export function lookupMermaidSvg(code, dark) {
+  const key = mermaidCacheKeyFor(code, dark)
+  if (mermaidMemoryCache.has(key)) {
+    const svg = mermaidMemoryCache.get(key)
+    mermaidMemoryCache.delete(key)
+    if (typeof svg === 'string' && /<svg[\s>]/i.test(svg)) {
+      mermaidMemoryCache.set(key, svg)
+      return svg
+    }
+  }
+  try {
+    if (typeof localStorage === 'undefined') return null
+    const raw = localStorage.getItem(cacheStorageKey(key))
+    if (!raw) return null
+    const item = JSON.parse(raw)
+    const svg = item && typeof item.svg === 'string' ? item.svg : ''
+    if (!svg || !/<svg[\s>]/i.test(svg)) {
+      try {
+        localStorage.removeItem(cacheStorageKey(key))
+      } catch {
+        // ignore
+      }
+      return null
+    }
+    mermaidMemoryCache.delete(key)
+    mermaidMemoryCache.set(key, svg)
+    if (mermaidMemoryCache.size > 40) mermaidMemoryCache.delete(mermaidMemoryCache.keys().next().value)
+    touchMermaidCacheIndex(key, item.chars || svg.length)
+    return svg
+  } catch {
+    return null
+  }
+}
+
+export function storeMermaidSvg(code, dark, svg) {
+  if (typeof svg !== 'string' || !svg || !/<svg[\s>]/i.test(svg)) return
+  const key = mermaidCacheKeyFor(code, dark)
+  mermaidMemoryCache.delete(key)
+  mermaidMemoryCache.set(key, svg)
+  if (mermaidMemoryCache.size > 40) mermaidMemoryCache.delete(mermaidMemoryCache.keys().next().value)
+  if (svg.length > MERMAID_CACHE_MAX_ENTRY_CHARS) return
+  const chars = svg.length + 64
+  try {
+    if (typeof localStorage === 'undefined') return
+    localStorage.setItem(cacheStorageKey(key), JSON.stringify({ svg, chars }))
+    touchMermaidCacheIndex(key, chars)
+  } catch {
+    // ignore quota failures
+  }
+}
+
+function nextMermaidFrame() {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => setTimeout(resolve, 0))
+    } else {
+      setTimeout(resolve, 0)
+    }
+  })
+}
+
+function enqueueMermaidRender(job) {
+  const run = mermaidRenderChain.then(nextMermaidFrame).then(job)
+  mermaidRenderChain = run.then(() => undefined, () => undefined)
+  return run
+}
 
 function loadMermaid() {
   if (!mermaidLoadPromise) {
@@ -684,33 +840,39 @@ function detectDarkTheme(el) {
 
 async function renderMermaidSvg(code, dark) {
   const mermaid = await loadMermaid()
-  if (mermaid && typeof mermaid.initialize === 'function') {
-    mermaid.initialize({
-      startOnLoad: false,
-      securityLevel: 'strict',
-      theme: dark ? 'dark' : 'default',
-      fontFamily: 'inherit',
-      flowchart: { htmlLabels: true, useMaxWidth: true },
-      sequence: { useMaxWidth: true },
-    })
-  }
-  const id = 'dn-mermaid-' + (++mermaidRenderSeq) + '-' + Math.random().toString(36).slice(2, 8)
-  try {
-    const result = await mermaid.render(id, code)
-    const svg = result && typeof result === 'object' ? result.svg : result
-    return String(svg || '')
-  } catch (error) {
-    // mermaid sometimes leaves its temporary container in the document on parse errors.
-    try {
-      for (const selector of ['#d' + id, '#' + id]) {
-        const stray = document.querySelector(selector)
-        if (stray && stray.parentNode) stray.parentNode.removeChild(stray)
-      }
-    } catch {
-      // ignore cleanup failures
+  const htmlLabels = !isLargeMermaid(code)
+  const configKey = (dark ? 'dark' : 'light') + ':' + (htmlLabels ? 'html' : 'svg')
+  return enqueueMermaidRender(async () => {
+    if (mermaid && typeof mermaid.initialize === 'function' && mermaidConfigKey !== configKey) {
+      mermaid.initialize({
+        startOnLoad: false,
+        securityLevel: 'strict',
+        theme: dark ? 'dark' : 'default',
+        fontFamily: 'inherit',
+        suppressErrorRendering: true,
+        flowchart: { htmlLabels, useMaxWidth: true },
+        sequence: { useMaxWidth: true },
+      })
+      mermaidConfigKey = configKey
     }
-    throw error
-  }
+    const id = 'dn-mermaid-' + (++mermaidRenderSeq) + '-' + Math.random().toString(36).slice(2, 8)
+    try {
+      const result = await mermaid.render(id, code)
+      const svg = result && typeof result === 'object' ? result.svg : result
+      return String(svg || '')
+    } catch (error) {
+      // mermaid sometimes leaves its temporary container in the document on parse errors.
+      try {
+        for (const selector of ['#d' + id, '#' + id]) {
+          const stray = document.querySelector(selector)
+          if (stray && stray.parentNode) stray.parentNode.removeChild(stray)
+        }
+      } catch {
+        // ignore cleanup failures
+      }
+      throw error
+    }
+  })
 }
 
 function createMermaidView(node, editor, getPos, options) {
@@ -744,6 +906,8 @@ function createMermaidView(node, editor, getPos, options) {
   let lastSvgDark = null
   let copiedTimer = 0
   let retryTimer = 0
+  let revealed = false
+  let observer = null
 
   function setBodyMode(mode) {
     body.className = 'dn-mermaid-body' + (mode ? ' is-' + mode : '')
@@ -769,6 +933,67 @@ function createMermaidView(node, editor, getPos, options) {
   function showSvg(svg) {
     body.innerHTML = svg
     setBodyMode('rendered')
+  }
+
+  function showPending() {
+    body.innerHTML = ''
+    setBodyMode('pending')
+    body.appendChild(createEl('div', 'dn-mermaid-pending', 'Mermaid 图表将在滚动到此处时渲染'))
+  }
+
+  function disconnectObserver() {
+    if (!observer) return
+    try {
+      observer.disconnect()
+    } catch {
+      // ignore
+    }
+    observer = null
+  }
+
+  function observeVisibility() {
+    if (revealed || destroyed) return
+    if (typeof IntersectionObserver === 'undefined') {
+      render()
+      return
+    }
+    if (observer) return
+    try {
+      observer = new IntersectionObserver(
+        (entries) => {
+          if (!entries.some((entry) => entry.isIntersecting)) return
+          disconnectObserver()
+          render()
+        },
+        { rootMargin: '240px 0px' },
+      )
+      observer.observe(dom)
+    } catch {
+      disconnectObserver()
+      render()
+    }
+  }
+
+  // First paint: show a cached SVG immediately when possible, otherwise keep a
+  // lightweight placeholder until the diagram is close to the viewport.
+  function prime() {
+    const code = String(current.attrs.code || '')
+    const dark = detectDarkTheme(dom)
+    if (!code.trim()) {
+      render()
+      return
+    }
+    const cached = lookupMermaidSvg(code, dark)
+    if (cached) {
+      revealed = true
+      lastSvg = cached
+      lastSvgCode = code
+      lastSvgDark = dark
+      showSvg(cached)
+      return
+    }
+    showPending()
+    observeVisibility()
   }
 
   function showError(message) {
@@ -809,6 +1034,8 @@ function createMermaidView(node, editor, getPos, options) {
 
   async function render(force = false) {
     if (destroyed) return
+    revealed = true
+    disconnectObserver()
     const code = String(current.attrs.code || '')
     const dark = detectDarkTheme(dom)
     if (!code.trim()) {
@@ -817,9 +1044,19 @@ function createMermaidView(node, editor, getPos, options) {
       if (!editing) showError('源码为空')
       return
     }
-    if (!force && lastSvg && lastSvgCode === code && lastSvgDark === dark) {
-      if (!editing) showSvg(lastSvg)
-      return
+    if (!force) {
+      if (lastSvg && lastSvgCode === code && lastSvgDark === dark) {
+        if (!editing) showSvg(lastSvg)
+        return
+      }
+      const cached = lookupMermaidSvg(code, dark)
+      if (cached) {
+        lastSvg = cached
+        lastSvgCode = code
+        lastSvgDark = dark
+        if (!editing) showSvg(cached)
+        return
+      }
     }
     const myToken = ++token
     if (!editing) showLoading()
@@ -827,6 +1064,7 @@ function createMermaidView(node, editor, getPos, options) {
       const svg = await renderMermaidSvg(code, dark)
       if (destroyed || myToken !== token || editing) return
       if (!svg || !/<svg[\s>]/i.test(svg)) throw new Error('未生成有效的 SVG')
+      storeMermaidSvg(code, dark, svg)
       lastSvg = svg
       lastSvgCode = code
       lastSvgDark = dark
@@ -845,6 +1083,8 @@ function createMermaidView(node, editor, getPos, options) {
     if (!editor.isEditable || editing) return
     editing = true
     token += 1
+    revealed = true
+    disconnectObserver()
     dom.classList.add('is-editing')
     updateButtons()
     body.innerHTML = ''
@@ -920,12 +1160,12 @@ function createMermaidView(node, editor, getPos, options) {
     const prevCode = String(current.attrs.code || '')
     leaveEditMode()
     if (nextCode === prevCode) {
-      render(true)
+      render()
       return
     }
     const pos = getPos()
     if (typeof pos !== 'number') {
-      render(true)
+      render()
       return
     }
     try {
@@ -934,7 +1174,7 @@ function createMermaidView(node, editor, getPos, options) {
       if (typeof options.onError === 'function') {
         options.onError(error && error.message ? error.message : '更新 Mermaid 源码失败')
       }
-      render(true)
+      render()
     }
   }
 
@@ -1004,7 +1244,7 @@ function createMermaidView(node, editor, getPos, options) {
         themeObserver = new MutationObserver(() => {
           if (destroyed || editing) return
           const dark = detectDarkTheme(dom)
-          if (lastSvgDark !== null && dark !== lastSvgDark) render(true)
+          if (lastSvgDark !== null && dark !== lastSvgDark) render()
         })
         themeObserver.observe(target, { attributes: true, attributeFilter: ['data-dn-theme', 'data-theme', 'class'] })
       }
@@ -1014,7 +1254,7 @@ function createMermaidView(node, editor, getPos, options) {
   }
 
   updateButtons()
-  render()
+  prime()
 
   return {
     dom,
@@ -1029,7 +1269,10 @@ function createMermaidView(node, editor, getPos, options) {
         if (textarea.value !== nextCode) textarea.value = nextCode
         return true
       }
-      if (prevCode !== String(updatedNode.attrs.code || '')) render()
+      if (prevCode !== String(updatedNode.attrs.code || '')) {
+        if (!revealed) prime()
+        else render()
+      }
       return true
     },
     selectNode() {
@@ -1050,6 +1293,7 @@ function createMermaidView(node, editor, getPos, options) {
     destroy() {
       destroyed = true
       token += 1
+      disconnectObserver()
       clearTimeout(copiedTimer)
       clearTimeout(retryTimer)
       if (themeObserver) {

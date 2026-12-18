@@ -160,6 +160,7 @@ export function NotesPanel({ sessionId, visible = true }) {
   const [annSaving, setAnnSaving] = useState(false)
   const [tabCounts, setTabCounts] = useState({ active: 0, trashed: 0 })
   const [isNewDraft, setIsNewDraft] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
 
   const latest = useRef(emptyDraft())
   const savingRef = useRef(false)
@@ -173,6 +174,7 @@ export function NotesPanel({ sessionId, visible = true }) {
   const listParamsRef = useRef({ status: 'active', query: '', tagFilter: '' })
   const openNoteRef = useRef(null)
   const conflictRef = useRef(null)
+  const refreshingRef = useRef(false)
   const toastSeqRef = useRef(0)
   const visibleRef = useRef(visible)
   visibleRef.current = visible
@@ -575,7 +577,15 @@ export function NotesPanel({ sessionId, visible = true }) {
   async function handleBack() {
     if (view !== 'editor' || creating) return
     const result = await flushForNavigation()
-    if (!result.ok) return
+    if (!result.ok) {
+      if (result.error?.code === 'not_found') {
+        clearTimeout(saveTimerRef.current)
+        saveTimerRef.current = null
+        showToast('原笔记已不存在，已返回笔记列表', { tone: 'error' })
+        closeEditor()
+      }
+      return
+    }
     closeEditor()
   }
 
@@ -760,6 +770,12 @@ export function NotesPanel({ sessionId, visible = true }) {
     const target = confirm.note
     setConfirmBusy(true)
     try {
+      if (confirm.type === 'reload') {
+        setConfirm(null)
+        setConfirmBusy(false)
+        reloadNote()
+        return
+      }
       if (confirm.type === 'deleteForever') {
         await rpc('delete', { id: target.id, permanent: true })
         if (note && note.id === target.id) closeEditor()
@@ -869,6 +885,61 @@ export function NotesPanel({ sessionId, visible = true }) {
     setTagsDraft(Array.isArray(fresh.tags) ? [...fresh.tags] : [])
     setConflict(null)
     setSavedAt(fresh.updatedAt || savedAt)
+  }
+
+  // ---- refresh / load latest ---------------------------------------------
+  // AI edits the note files directly. Refresh re-reads the current note from
+  // disk and remounts the editor (also picking up a changed title or trash
+  // state) without leaving the editor and losing the list/scroll context.
+  async function reloadNote() {
+    const target = latest.current.note
+    if (!target || refreshingRef.current) return
+    refreshingRef.current = true
+    setRefreshing(true)
+    try {
+      const fresh = await rpc('get', { id: target.id })
+      if (!latest.current.note || latest.current.note.id !== target.id) return
+      clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
+      runtime.noteTitles.set(fresh.id, fresh.title)
+      applyNote(fresh)
+      refreshList()
+      showToast('已载入最新内容')
+    } catch (error) {
+      if (error?.code === 'not_found') {
+        clearTimeout(saveTimerRef.current)
+        saveTimerRef.current = null
+        showToast('这篇笔记已不存在，可能已被删除或移入回收站', { tone: 'error' })
+        closeEditor()
+      } else {
+        showToast(error?.message || '刷新失败，请稍后重试', { tone: 'error' })
+      }
+    } finally {
+      refreshingRef.current = false
+      setRefreshing(false)
+    }
+  }
+
+  function requestReload() {
+    if (refreshingRef.current || creating) return
+    const current = latest.current
+    if (!current.note) return
+    if (savingRef.current) {
+      showToast('正在保存当前修改，请稍候再刷新')
+      return
+    }
+    if (current.dirty || current.conflict || conflictRef.current) {
+      setConfirm({
+        type: 'reload',
+        note: current.note,
+        title: '刷新笔记内容？',
+        message: '当前有未保存的修改。刷新会丢弃这些修改，并载入磁盘上的最新内容。',
+        confirmLabel: '丢弃修改并刷新',
+        danger: true,
+      })
+      return
+    }
+    reloadNote()
   }
 
   // ---- conflict actions --------------------------------------------------
@@ -1381,8 +1452,8 @@ export function NotesPanel({ sessionId, visible = true }) {
           <ConfirmDialog
             title={confirm.title}
             message={confirm.message}
-            confirmLabel="彻底删除"
-            danger
+            confirmLabel={confirm.confirmLabel || '彻底删除'}
+            danger={confirm.danger !== false}
             busy={confirmBusy}
             onConfirm={handleConfirm}
             onCancel={() => {
@@ -1420,6 +1491,17 @@ export function NotesPanel({ sessionId, visible = true }) {
           </div>
         </div>
         <div className="dn-header-actions dn-editor-actions">
+          <button
+            type="button"
+            className="dn-btn dn-btn-sm dn-refresh-btn"
+            title="刷新笔记（载入最新内容）"
+            aria-label="刷新笔记"
+            onClick={requestReload}
+            disabled={refreshing || creating}
+          >
+            <Icon name="refresh" size={13} className={refreshing ? 'is-spinning' : ''} />
+            {refreshing ? '刷新中' : '刷新'}
+          </button>
           <button
             type="button"
             className="dn-icon-btn"
@@ -1649,8 +1731,8 @@ export function NotesPanel({ sessionId, visible = true }) {
         <ConfirmDialog
           title={confirm.title}
           message={confirm.message}
-          confirmLabel="彻底删除"
-          danger
+          confirmLabel={confirm.confirmLabel || '彻底删除'}
+          danger={confirm.danger !== false}
           busy={confirmBusy}
           onConfirm={handleConfirm}
           onCancel={() => {

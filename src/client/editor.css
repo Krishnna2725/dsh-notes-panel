@@ -1778,6 +1778,30 @@ body.dn-block-dragging .dn-drag-handle-grip {
   line-height: 1.4;
 }
 
+.dn-mermaid-pending {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 56px;
+  box-sizing: border-box;
+  padding: 14px 12px;
+  border: 1px dashed var(--dn-border, #e3e1dd);
+  border-radius: 8px;
+  color: var(--dn-muted, #5f5e5b);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: center;
+}
+
+.dn-editor-actions .dn-refresh-btn {
+  color: var(--dn-muted, #5f5e5b);
+}
+
+.dn-editor-actions .dn-refresh-btn:hover:not(:disabled) {
+  color: var(--dn-text, #2f2e2b);
+}
+
 .dn-mermaid-error {
   display: flex;
   flex-direction: column;
