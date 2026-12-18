@@ -175,6 +175,7 @@ export function NotesPanel({ sessionId, visible = true }) {
   const openNoteRef = useRef(null)
   const conflictRef = useRef(null)
   const refreshingRef = useRef(false)
+  const autoReloadingRef = useRef(false)
   const toastSeqRef = useRef(0)
   const visibleRef = useRef(visible)
   visibleRef.current = visible
@@ -683,6 +684,7 @@ export function NotesPanel({ sessionId, visible = true }) {
       if (document.visibilityState === 'hidden') return
       refreshList()
       if (view === 'list') loadList({ silent: true })
+      autoReloadNote()
     }
     const onVisibility = () => {
       if (document.visibilityState === 'visible') onFocus()
@@ -702,6 +704,7 @@ export function NotesPanel({ sessionId, visible = true }) {
       if (view === 'list' || !note || note.status !== 'active' || (!dirty && !conflict && !savingRef.current)) {
         refreshList()
       }
+      autoReloadNote()
     }, POLL_MS)
     return () => clearInterval(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -888,6 +891,43 @@ export function NotesPanel({ sessionId, visible = true }) {
   }
 
   // ---- refresh / load latest ---------------------------------------------
+  // Auto-refresh: on the same 4s cadence as the list, fetch the open note and
+  // apply it when its content revision moved. Only a clean draft is touched;
+  // an unsaved draft is never overwritten (the refresh button asks first).
+  async function autoReloadNote() {
+    if (view !== 'editor') return
+    if (autoReloadingRef.current || refreshingRef.current || savingRef.current) return
+    const target = latest.current.note
+    if (!target || target.status !== 'active') return
+    if (latest.current.dirty || latest.current.conflict || conflictRef.current) return
+    autoReloadingRef.current = true
+    try {
+      const fresh = await rpc('get', { id: target.id })
+      const current = latest.current
+      if (!current.note || current.note.id !== target.id) return
+      if (current.note.status !== 'active') return
+      if (current.dirty || current.conflict || savingRef.current || refreshingRef.current) return
+      if (fresh.rev === current.rev) return
+      clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
+      runtime.noteTitles.set(fresh.id, fresh.title)
+      applyNote(fresh)
+      refreshList()
+      showToast('检测到 AI 修改，已自动载入最新内容')
+    } catch (error) {
+      if (error?.code === 'not_found') {
+        const current = latest.current
+        if (current.note?.id === target.id && !current.dirty && !savingRef.current) {
+          showToast('这篇笔记已被删除或移入回收站', { tone: 'error' })
+          closeEditor()
+        }
+      }
+      // Background polling stays quiet on transient errors.
+    } finally {
+      autoReloadingRef.current = false
+    }
+  }
+
   // AI edits the note files directly. Refresh re-reads the current note from
   // disk and remounts the editor (also picking up a changed title or trash
   // state) without leaving the editor and losing the list/scroll context.
