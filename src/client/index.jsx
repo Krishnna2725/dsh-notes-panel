@@ -73,6 +73,19 @@ function NotesTab(props) {
   )
 }
 
+// The chip's title is its own slot: the host only accepts a plain string for
+// `title`, so the icon rides the same seat the built-in guide uses for its
+// compass. Kept in step with the guide card's NoteIcon.
+function NotesTabTitle({ useTabInfo }) {
+  const info = typeof useTabInfo === 'function' ? useTabInfo() : null
+  return (
+    <>
+      <NoteIcon size={16} className="dn-tab-title-icon" />
+      {(info && info.tab && info.tab.title) || '笔记'}
+    </>
+  )
+}
+
 export function apply(ctx) {
   ensureStyles()
   runtime.ctx = ctx
@@ -96,6 +109,18 @@ export function apply(ctx) {
       if (typeof disposeBody === 'function') disposers.push(disposeBody)
     } catch (error) {
       console.error('[dsh-notes] failed to register the right-sidebar body', error)
+    }
+
+    try {
+      const disposeTitle = ctx.slots.inject('sidebar.right.pane.tab.title', () =>
+        ctx.slots.register(
+          { name: 'sidebar.right.pane.tab.title', key: TAB_ID },
+          NotesTabTitle,
+        ),
+      )
+      if (typeof disposeTitle === 'function') disposers.push(disposeTitle)
+    } catch (error) {
+      console.error('[dsh-notes] failed to register the right-sidebar tab title', error)
     }
 
     let tabSeat

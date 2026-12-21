@@ -351,6 +351,12 @@
   flex-shrink: 0;
   vertical-align: middle;
 }
+/* The right-sidebar chip's glyph, beside the label the strip lays out.
+   Mirrors the built-in guide title's ink and the guide card's NoteIcon. */
+.dn-tab-title-icon {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
 .dn-grow {
   flex: 1 1 auto;
   min-width: 0;
