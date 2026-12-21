@@ -80,7 +80,7 @@ const FONT_SIZES = [
 ]
 
 const TOOLS = [
-  { id: 'select', label: '选择', shortcut: 'V', icon: 'select', hint: '点击选中对象后拖动移动；拖拽控制点缩放/旋转；双击文字编辑' },
+  { id: 'select', label: '鼠标', shortcut: 'V', icon: 'select', hint: '点击选中形状或文字后拖动移动；拖拽控制点缩放/旋转；双击文字编辑' },
   { id: 'rect', label: '矩形', shortcut: 'R', icon: 'rect', hint: '按住拖动绘制矩形框' },
   { id: 'ellipse', label: '椭圆', shortcut: 'O', icon: 'ellipse', hint: '按住拖动绘制椭圆框' },
   { id: 'line', label: '直线', shortcut: 'L', icon: 'line', hint: '按住拖动绘制直线' },
@@ -3389,6 +3389,21 @@ function AnnotatorModal(props) {
 
         <div className="dn-ann-inline-dockrow">
           <div className="dn-ann-dock" role="toolbar" aria-label="标注工具">
+            <button
+              type="button"
+              className={'dn-ann-dockbtn' + (tool === 'select' ? ' is-active' : '')}
+              onClick={() => {
+                setShapeOpen(false)
+                selectTool('select')
+              }}
+              disabled={!canEdit}
+              title="鼠标 (V) · 点击选中形状或文字后拖动移动；拖拽控制点缩放/旋转；双击文字编辑"
+              aria-pressed={tool === 'select'}
+            >
+              <Icon name="select" size={18} />
+              <span className="dn-ann-dock-label">鼠标</span>
+            </button>
+
             <button
               type="button"
               className={'dn-ann-dockbtn' + (tool === 'pen' ? ' is-active' : '')}

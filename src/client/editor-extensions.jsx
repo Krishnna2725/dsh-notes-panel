@@ -466,8 +466,121 @@ function createImageView(node, editor, getPos, options) {
   let destroyed = false
   let busy = false
   let hovered = false
+  let imageMenu = null
+  let imageMenuCleanup = null
+  let copying = false
+
+  function closeImageMenu() {
+    if (imageMenuCleanup) {
+      imageMenuCleanup()
+      imageMenuCleanup = null
+    }
+    if (imageMenu) {
+      if (imageMenu.parentNode) imageMenu.parentNode.removeChild(imageMenu)
+      imageMenu = null
+    }
+  }
+
+  async function copyCurrentImage() {
+    if (copying) return
+    const src = img.currentSrc || img.getAttribute('src') || ''
+    if (!src) return
+    copying = true
+    try {
+      if (!navigator.clipboard || typeof navigator.clipboard.write !== 'function' || typeof ClipboardItem === 'undefined') {
+        throw new Error('当前环境不支持写入图片剪贴板')
+      }
+      if (typeof img.decode === 'function') {
+        try {
+          await img.decode()
+        } catch {
+          // decode can reject for an already-decoded or lazily loaded image; the canvas below decides.
+        }
+      }
+      const width = img.naturalWidth || img.width
+      const height = img.naturalHeight || img.height
+      if (!width || !height) throw new Error('图片尚未加载完成')
+      const canvas = document.createElement('canvas')
+      canvas.width = width
+      canvas.height = height
+      const ctx = canvas.getContext('2d')
+      if (!ctx) throw new Error('无法创建画布')
+      ctx.drawImage(img, 0, 0, width, height)
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'))
+      if (!blob) throw new Error('无法生成图片')
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
+      if (!destroyed && typeof options.onNotice === 'function') options.onNotice('已复制图片（含标注）')
+    } catch (error) {
+      if (!destroyed && typeof options.onError === 'function') {
+        options.onError('复制图片失败：' + (error && error.message ? error.message : '未知错误'))
+      }
+    } finally {
+      copying = false
+    }
+  }
+
+  function showImageMenu(x, y) {
+    closeImageMenu()
+    const menu = createEl('div', 'dn-img-menu')
+    menu.setAttribute('role', 'menu')
+    menu.setAttribute('aria-label', '图片操作')
+    menu.setAttribute('data-dn-theme', detectDarkTheme(img) ? 'dark' : 'light')
+    const item = createEl('button', 'dn-img-menu-item')
+    item.type = 'button'
+    item.setAttribute('role', 'menuitem')
+    item.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>'
+    item.appendChild(createEl('span', 'dn-img-menu-label', '复制图片'))
+    item.appendChild(createEl('span', 'dn-img-menu-hint', '含标注'))
+    menu.appendChild(item)
+    document.body.appendChild(menu)
+    const rect = menu.getBoundingClientRect()
+    const pad = 8
+    const left = Math.max(pad, Math.min(x, window.innerWidth - rect.width - pad))
+    const top = Math.max(pad, Math.min(y, window.innerHeight - rect.height - pad))
+    menu.style.left = left + 'px'
+    menu.style.top = top + 'px'
+    item.addEventListener('click', (event) => {
+      event.preventDefault()
+      event.stopPropagation()
+      closeImageMenu()
+      copyCurrentImage()
+    })
+    const onPointerDown = (event) => {
+      if (menu.contains(event.target)) return
+      closeImageMenu()
+    }
+    const onKeyDown = (event) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      closeImageMenu()
+    }
+    const onScroll = (event) => {
+      if (event && event.target instanceof Node && menu.contains(event.target)) return
+      closeImageMenu()
+    }
+    document.addEventListener('mousedown', onPointerDown, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('scroll', onScroll, true)
+    window.addEventListener('resize', closeImageMenu)
+    window.addEventListener('blur', closeImageMenu)
+    imageMenu = menu
+    imageMenuCleanup = () => {
+      document.removeEventListener('mousedown', onPointerDown, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('scroll', onScroll, true)
+      window.removeEventListener('resize', closeImageMenu)
+      window.removeEventListener('blur', closeImageMenu)
+    }
+    try {
+      item.focus({ preventScroll: true })
+    } catch {
+      // ignore
+    }
+  }
 
   function refresh() {
+    if (imageMenu) closeImageMenu()
     const src = current.attrs.src || ''
     const url = resolveImageDisplay(src, options.imageUrlFor, options.notesDir)
     if (url) {
@@ -539,6 +652,12 @@ function createImageView(node, editor, getPos, options) {
     event.preventDefault()
     event.stopPropagation()
     annotate()
+  })
+  frame.addEventListener('contextmenu', (event) => {
+    event.preventDefault()
+    event.stopPropagation()
+    if (busy || current.attrs.uploading || !current.attrs.src || dom.classList.contains('is-broken')) return
+    showImageMenu(event.clientX, event.clientY)
   })
   dom.addEventListener('mouseenter', () => {
     hovered = true
@@ -640,6 +759,7 @@ function createImageView(node, editor, getPos, options) {
     },
     destroy() {
       destroyed = true
+      closeImageMenu()
     },
   }
 }
@@ -829,6 +949,10 @@ function detectDarkTheme(el) {
     if (typeof document !== 'undefined') {
       const root = document.documentElement
       if (!root) return false
+      // DSH applies its own dark theme on <body> and marks the source on <html>.
+      if (root.hasAttribute('data-ds-dark-theme')
+        || (document.body && document.body.hasAttribute('data-ds-dark-theme'))) return true
+      if (root.hasAttribute('data-ds-theme-source')) return false
       if (root.getAttribute('data-theme') === 'dark' || root.getAttribute('data-dn-theme') === 'dark') return true
       if (root.classList && root.classList.contains('dark')) return true
     }
@@ -1459,6 +1583,7 @@ function buildImageExtension() {
         imageUrlFor: null,
         onAnnotate: null,
         onError: null,
+        onNotice: null,
         uploadImage: null,
       }
     },
@@ -1593,6 +1718,7 @@ function buildCodeBlockExtension() {
  * @param {(src: string, notesDir: string) => string} [options.imageUrlFor] display URL resolver
  * @param {(src: string) => void} [options.onAnnotate] called when an image is clicked / 标注 clicked
  * @param {(message: string) => void} [options.onError] user-facing error sink
+ * @param {(message: string) => void} [options.onNotice] user-facing success/info sink
  * @param {(file: File) => Promise<string>} [options.uploadImage] uploads a File, resolves logical assets path
  * @param {boolean} [options.disableNodeViews] skip browser NodeViews (headless tests)
  */
@@ -1603,6 +1729,7 @@ export function createEditorExtensions(options = {}) {
     imageUrlFor = null,
     onAnnotate = null,
     onError = null,
+    onNotice = null,
     uploadImage = null,
     disableNodeViews = false,
   } = options
@@ -1645,6 +1772,7 @@ export function createEditorExtensions(options = {}) {
       imageUrlFor,
       onAnnotate,
       onError,
+      onNotice,
       uploadImage,
       disableNodeViews,
     }),

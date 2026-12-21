@@ -36,6 +36,14 @@ function readTheme() {
   try {
     const root = document.documentElement
     const body = document.body
+    // DSH toggles `data-ds-dark-theme` on <body> (and marks the source on <html>).
+    // When DSH owns the theme, trust it instead of the OS preference.
+    if (root.hasAttribute('data-ds-theme-source') || root.hasAttribute('data-ds-dark-theme')
+      || (body && body.hasAttribute('data-ds-dark-theme'))) {
+      return root.hasAttribute('data-ds-dark-theme') || (body && body.hasAttribute('data-ds-dark-theme'))
+        ? 'dark'
+        : 'light'
+    }
     const explicit = root.getAttribute('data-theme') || root.getAttribute('data-color-scheme')
       || (body && body.getAttribute('data-theme')) || ''
     if (/dark/i.test(explicit)) return 'dark'
@@ -161,6 +169,10 @@ export function NotesPanel({ sessionId, visible = true }) {
   const [tabCounts, setTabCounts] = useState({ active: 0, trashed: 0 })
   const [isNewDraft, setIsNewDraft] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
+  const [recentOpen, setRecentOpen] = useState(false)
+  const [recentNotes, setRecentNotes] = useState([])
+  const [recentLoading, setRecentLoading] = useState(false)
+  const [recentError, setRecentError] = useState('')
 
   const latest = useRef(emptyDraft())
   const savingRef = useRef(false)
@@ -170,6 +182,12 @@ export function NotesPanel({ sessionId, visible = true }) {
   const titleInputRef = useRef(null)
   const listScrollRef = useRef(null)
   const listSeqRef = useRef(0)
+  const recentWrapRef = useRef(null)
+  const recentHoverRef = useRef(null)
+  const recentCloseRef = useRef(null)
+  const recentByHoverRef = useRef(false)
+  const recentOpenRef = useRef(false)
+  const recentSeqRef = useRef(0)
   const notesDirRef = useRef('')
   const listParamsRef = useRef({ status: 'active', query: '', tagFilter: '' })
   const openNoteRef = useRef(null)
@@ -195,8 +213,16 @@ export function NotesPanel({ sessionId, visible = true }) {
     update()
     const observer = new MutationObserver(update)
     try {
-      observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'data-color-scheme', 'style'] })
-      if (document.body) observer.observe(document.body, { attributes: true, attributeFilter: ['class', 'data-theme', 'data-color-scheme', 'style'] })
+      observer.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['class', 'data-theme', 'data-color-scheme', 'data-ds-theme-source', 'data-ds-dark-theme', 'style'],
+      })
+      if (document.body) {
+        observer.observe(document.body, {
+          attributes: true,
+          attributeFilter: ['class', 'data-theme', 'data-color-scheme', 'data-ds-dark-theme', 'style'],
+        })
+      }
     } catch {
       // observation is best-effort
     }
@@ -575,6 +601,83 @@ export function NotesPanel({ sessionId, visible = true }) {
     }
   }
 
+  // ---- recent notes dropdown --------------------------------------------
+  async function loadRecentNotes() {
+    const seq = ++recentSeqRef.current
+    setRecentLoading(true)
+    setRecentError('')
+    try {
+      const result = await rpc('list', { status: 'active' })
+      if (seq !== recentSeqRef.current) return
+      const list = Array.isArray(result?.notes) ? result.notes : []
+      setRecentNotes(list.slice(0, 10))
+    } catch (error) {
+      if (seq !== recentSeqRef.current) return
+      setRecentNotes([])
+      setRecentError(error?.message || '加载最近笔记失败')
+    } finally {
+      if (seq === recentSeqRef.current) setRecentLoading(false)
+    }
+  }
+
+  function clearRecentHover() {
+    if (recentHoverRef.current) {
+      clearTimeout(recentHoverRef.current)
+      recentHoverRef.current = null
+    }
+  }
+
+  function closeRecent() {
+    clearRecentHover()
+    if (recentCloseRef.current) {
+      clearTimeout(recentCloseRef.current)
+      recentCloseRef.current = null
+    }
+    recentByHoverRef.current = false
+    recentOpenRef.current = false
+    recentSeqRef.current += 1
+    setRecentOpen(false)
+    setRecentLoading(false)
+  }
+
+  function openRecent({ byHover = false } = {}) {
+    if (creating) return
+    clearRecentHover()
+    if (recentCloseRef.current) {
+      clearTimeout(recentCloseRef.current)
+      recentCloseRef.current = null
+    }
+    recentByHoverRef.current = byHover
+    recentOpenRef.current = true
+    setRecentOpen(true)
+    loadRecentNotes()
+  }
+
+  function toggleRecent() {
+    if (creating) return
+    if (recentOpenRef.current) closeRecent()
+    else openRecent()
+  }
+
+  function handleRecentEnter() {
+    if (creating || recentOpenRef.current) return
+    clearRecentHover()
+    recentHoverRef.current = setTimeout(() => {
+      recentHoverRef.current = null
+      if (!recentOpenRef.current) openRecent({ byHover: true })
+    }, 1000)
+  }
+
+  function handleRecentLeave() {
+    clearRecentHover()
+    if (!recentByHoverRef.current) return
+    if (recentCloseRef.current) clearTimeout(recentCloseRef.current)
+    recentCloseRef.current = setTimeout(() => {
+      recentCloseRef.current = null
+      if (recentByHoverRef.current) closeRecent()
+    }, 160)
+  }
+
   async function handleBack() {
     if (view !== 'editor' || creating) return
     const result = await flushForNavigation()
@@ -636,6 +739,51 @@ export function NotesPanel({ sessionId, visible = true }) {
   useEffect(() => {
     openNoteRef.current = openNote
   })
+
+  // Close the recent-notes dropdown whenever the editor is left; the header
+  // (and the dropdown) only exists in the editor view.
+  useEffect(() => {
+    if (view === 'editor') return undefined
+    clearRecentHover()
+    if (recentCloseRef.current) {
+      clearTimeout(recentCloseRef.current)
+      recentCloseRef.current = null
+    }
+    recentByHoverRef.current = false
+    recentOpenRef.current = false
+    recentSeqRef.current += 1
+    setRecentOpen(false)
+    setRecentLoading(false)
+    return undefined
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view])
+
+  useEffect(() => {
+    if (!recentOpen) return undefined
+    const onPointerDown = (event) => {
+      const wrap = recentWrapRef.current
+      if (wrap && event.target instanceof Node && wrap.contains(event.target)) return
+      closeRecent()
+    }
+    const onKeyDown = (event) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      closeRecent()
+    }
+    document.addEventListener('mousedown', onPointerDown, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recentOpen])
+
+  useEffect(() => () => {
+    if (recentHoverRef.current) clearTimeout(recentHoverRef.current)
+    if (recentCloseRef.current) clearTimeout(recentCloseRef.current)
+  }, [])
 
   // ---- presence ----------------------------------------------------------
   useEffect(() => {
@@ -1522,12 +1670,79 @@ export function NotesPanel({ sessionId, visible = true }) {
           >
             <Icon name="chevronLeft" size={18} />
           </button>
-          <div className="dn-crumb">
+          <div
+            className="dn-crumb"
+            ref={recentWrapRef}
+            onMouseEnter={handleRecentEnter}
+            onMouseLeave={handleRecentLeave}
+          >
             <button type="button" className="dn-crumb-link" onClick={handleBack} disabled={creating}>
               笔记
             </button>
-            <Icon name="chevronRight" size={12} className="dn-crumb-sep" />
-            <span className="dn-crumb-current">{isTrash ? '回收站' : (note?.title || (isNewDraft ? '新笔记' : '未命名笔记'))}</span>
+            <button
+              type="button"
+              className={`dn-crumb-trigger${recentOpen ? ' is-open' : ''}`}
+              onClick={toggleRecent}
+              disabled={creating}
+              aria-haspopup="menu"
+              aria-expanded={recentOpen}
+              title="查看最近笔记"
+            >
+              <Icon name={recentOpen ? 'chevronDown' : 'chevronRight'} size={12} className="dn-crumb-sep" />
+              <span className="dn-crumb-current">{isTrash ? '回收站' : (note?.title || (isNewDraft ? '新笔记' : '未命名笔记'))}</span>
+            </button>
+            {recentOpen ? (
+              <div className="dn-recent-menu" role="menu" aria-label="最近笔记">
+                <div className="dn-recent-head">
+                  <span className="dn-recent-head-title">最近笔记</span>
+                  <span className="dn-recent-head-sub">最近更新 · 最多 10 篇</span>
+                </div>
+                {recentError ? (
+                  <div className="dn-recent-state is-error">
+                    <span>{recentError}</span>
+                    <button type="button" className="dn-recent-retry" onClick={() => loadRecentNotes()}>
+                      重试
+                    </button>
+                  </div>
+                ) : recentLoading && !recentNotes.length ? (
+                  <div className="dn-recent-state">
+                    <span className="dn-spinner dn-recent-spinner" aria-hidden="true" />
+                    正在加载…
+                  </div>
+                ) : recentNotes.length ? (
+                  <div className="dn-recent-list">
+                    {recentNotes.map((item) => {
+                      const current = Boolean(note && note.id === item.id && !isTrash)
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="menuitem"
+                          className={`dn-recent-item${current ? ' is-current' : ''}`}
+                          onClick={() => {
+                            closeRecent()
+                            openNote(item.id)
+                          }}
+                        >
+                          <span className="dn-recent-item-icon" aria-hidden="true">
+                            <Icon name={current ? 'check' : 'note'} size={14} />
+                          </span>
+                          <span className="dn-recent-item-body">
+                            <span className="dn-recent-item-title">{item.title || '未命名笔记'}</span>
+                            <span className="dn-recent-item-meta">
+                              {formatRelative(item.updatedAt)}
+                              {item.tags && item.tags.length ? ` · ${item.tags.slice(0, 2).join(' · ')}` : ''}
+                            </span>
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                ) : (
+                  <div className="dn-recent-state">还没有笔记</div>
+                )}
+              </div>
+            ) : null}
           </div>
         </div>
         <div className="dn-header-actions dn-editor-actions">
@@ -1716,6 +1931,7 @@ export function NotesPanel({ sessionId, visible = true }) {
               onChange={changeContent}
               onAnnotate={openAnnotator}
               onError={(message) => showToast(message, { tone: 'error' })}
+              onNotice={(message) => showToast(message)}
             />
           </div>
         </div>

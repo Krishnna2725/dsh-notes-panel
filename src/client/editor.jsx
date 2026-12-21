@@ -240,6 +240,7 @@ export const NoteEditor = forwardRef(function NoteEditor(props, ref) {
     onChange,
     onAnnotate,
     onError,
+    onNotice,
     onReady,
   } = props
 
@@ -248,10 +249,12 @@ export const NoteEditor = forwardRef(function NoteEditor(props, ref) {
   const onChangeRef = useRef(onChange)
   const onAnnotateRef = useRef(onAnnotate)
   const onErrorRef = useRef(onError)
+  const onNoticeRef = useRef(onNotice)
   const onReadyRef = useRef(onReady)
   onChangeRef.current = onChange
   onAnnotateRef.current = onAnnotate
   onErrorRef.current = onError
+  onNoticeRef.current = onNotice
   onReadyRef.current = onReady
 
   const editorRef = useRef(null)
@@ -807,6 +810,10 @@ export const NoteEditor = forwardRef(function NoteEditor(props, ref) {
         },
         onError: (message) => {
           const cb = onErrorRef.current
+          if (typeof cb === 'function') cb(message)
+        },
+        onNotice: (message) => {
+          const cb = onNoticeRef.current
           if (typeof cb === 'function') cb(message)
         },
         uploadImage: async (file) => {
