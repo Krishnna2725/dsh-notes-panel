@@ -3,7 +3,7 @@
 import React from 'react'
 import { NotesPanel } from './Panel.jsx'
 import { NoteIcon } from './icons.jsx'
-import { createNotesSource, runtime } from './trigger.js'
+import { createNotesSource, popNote, runtime } from './trigger.js'
 import styles from './styles.css'
 
 const TAB_ID = 'dsh-notes'
@@ -93,6 +93,27 @@ export function apply(ctx) {
 
   ctx.effect(() => {
     const disposers = []
+
+    // Notes mentioned in chat are rendered as ordinary `dsh-note:` links.
+    // Route those clicks into the same right-sidebar jump as reference chips.
+    const handleDocumentClick = (event) => {
+      const target = event.target
+      if (!target || typeof target.closest !== 'function') return
+      const link = target.closest('a[href^="dsh-note:"]')
+      if (!link) return
+      let id = ''
+      try {
+        id = decodeURIComponent(String(link.getAttribute('href') || '').slice('dsh-note:'.length))
+      } catch {
+        id = String(link.getAttribute('href') || '').slice('dsh-note:'.length)
+      }
+      if (!id) return
+      event.preventDefault()
+      event.stopPropagation()
+      popNote(id)
+    }
+    document.addEventListener('click', handleDocumentClick, true)
+    disposers.push(() => document.removeEventListener('click', handleDocumentClick, true))
 
     try {
       // Wait for the sidebar-right package to declare the seat. Registering
